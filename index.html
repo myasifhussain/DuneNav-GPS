@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#17251f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="DuneNav GPS">
+<link rel="manifest" href="manifest.webmanifest">
+<title>DuneNav GPS</title>
+<link href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css" rel="stylesheet">
+<style>
+:root{--bg:#17251f;--panel:#203129;--gold:#e6a64b;--cream:#f3ead9;--muted:#aeb9af;--red:#c65d48}
+*{box-sizing:border-box}html,body{margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--cream)}
+#app{height:100%;display:flex;flex-direction:column}.top{height:62px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;background:var(--bg);z-index:2}
+.brand{font-weight:800;letter-spacing:1.3px}.sub{font-size:10px;color:var(--muted);letter-spacing:1.5px;margin-top:3px}
+.pill{font-size:11px;border:1px solid #536459;border-radius:20px;padding:7px 10px;color:#d9e5d9}
+#map{flex:1;min-height:200px;background:#bda77f}
+.panel{background:var(--panel);padding:12px 14px calc(14px + env(safe-area-inset-bottom));z-index:2;box-shadow:0 -8px 24px #0003}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:11px}
+.stat{background:#17251f;border-radius:10px;padding:9px}.value{font-size:21px;font-weight:750;font-variant-numeric:tabular-nums}.label{font-size:10px;color:var(--muted);margin-top:3px}
+.actions{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:8px}
+button{border:0;border-radius:10px;padding:13px 8px;font-size:13px;font-weight:700;color:#18251f;background:var(--gold)}
+button.secondary{background:#34483d;color:var(--cream)}button.danger{background:var(--red);color:white}
+.status{font-size:11px;color:var(--muted);margin:10px 2px 0;min-height:14px}
+.bottomrow{display:flex;gap:8px;margin-top:8px}.bottomrow button{flex:1}
+.mapboxgl-ctrl-attrib{font-size:9px!important}.mapboxgl-ctrl-bottom-right{bottom:4px!important}
+@media(min-width:700px){#app{max-width:520px;margin:auto;border-left:1px solid #435247;border-right:1px solid #435247}}
+</style>
+</head>
+<body>
+<div id="app">
+ <header class="top">
+  <div><div class="brand">◈ DUNENAV GPS</div><div class="sub">UAE OFF-ROAD EDITION</div></div>
+  <div class="pill" id="gpsBadge">GPS NOT STARTED</div>
+ </header>
+ <div id="map" aria-label="Map"></div>
+ <section class="panel">
+  <div class="stats">
+   <div class="stat"><div class="value" id="distance">0.00</div><div class="label">DISTANCE · KM</div></div>
+   <div class="stat"><div class="value" id="speed">—</div><div class="label">SPEED · KM/H</div></div>
+   <div class="stat"><div class="value" id="points">0</div><div class="label">TRACK POINTS</div></div>
+  </div>
+  <div class="actions">
+   <button id="recordBtn">● Record</button>
+   <button class="secondary" id="locateBtn">◎ Locate</button>
+   <button class="secondary" id="waypointBtn">＋ Waypoint</button>
+  </div>
+  <div class="bottomrow">
+   <button class="secondary" id="exportBtn">Export GPX</button>
+   <button class="secondary" id="layerBtn">Satellite / Streets</button>
+  </div>
+  <div class="status" id="status">Map ready. Allow location access when prompted. Internet is required for this prototype's map.</div>
+ </section>
+</div>
+<script src="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js"></script>
+<script>
+/* Replace this placeholder with your Mapbox PUBLIC pk. token.
+   Restrict the token in your Mapbox account before production use. */
+const MAPBOX_TOKEN = "PASTE_YOUR_MAPBOX_PUBLIC_TOKEN_HERE";
+mapboxgl.accessToken = MAPBOX_TOKEN;
+const statusEl=document.getElementById('status');
+const setStatus=s=>statusEl.textContent=s;
+const map=new mapboxgl.Map({
+ container:'map',
+ style:'mapbox://styles/mapbox/satellite-streets-v12',
+ center:[54.4,24.3], zoom:7, pitch:0, attributionControl:true
+});
+map.addControl(new mapboxgl.NavigationControl({showCompass:true}), 'top-right');
+let watchId=null, recording=false, track=[], markers=[], currentPosition=null, isSatellite=true;
+let userMarker=null;
+const fmt=n=>Number(n).toFixed(2);
+function haversine(a,b){
+ const R=6371, rad=x=>x*Math.PI/180;
+ const dLat=rad(b.lat-a.lat),dLon=rad(b.lng-a.lng);
+ const x=Math.sin(dLat/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLon/2)**2;
+ return 2*R*Math.asin(Math.sqrt(x));
+}
+function totalDistance(){let d=0;for(let i=1;i<track.length;i++)d+=haversine(track[i-1],track[i]);return d;}
+function updateStats(){
+ document.getElementById('distance').textContent=fmt(totalDistance());
+ document.getElementById('points').textContent=track.length;
+}
+function drawTrack(){
+ if(!map.isStyleLoaded())return;
+ const coords=track.map(p=>[p.lng,p.lat]);
+ const feature={type:'Feature',geometry:{type:'LineString',coordinates:coords}};
+ if(map.getSource('track'))map.getSource('track').setData(feature);
+ else{
+  map.addSource('track',{type:'geojson',data:feature});
+  map.addLayer({id:'track-line',type:'line',source:'track',paint:{'line-color':'#35a8ff','line-width':4,'line-opacity':.95}});
+ }
+}
+map.on('load',()=>{if(MAPBOX_TOKEN.includes('PASTE_'))setStatus('Add your Mapbox public token in this file to load the map.');else setStatus('Map loaded. Tap Locate and allow location access.');});
+map.on('style.load',()=>{if(track.length)drawTrack();});
+function onPosition(pos){
+ const p={lat:pos.coords.latitude,lng:pos.coords.longitude,time:new Date(pos.timestamp).toISOString(),speed:pos.coords.speed};
+ currentPosition=p;
+ document.getElementById('gpsBadge').textContent='GPS ACTIVE';
+ document.getElementById('speed').textContent=pos.coords.speed==null?'—':Math.round(pos.coords.speed*3.6);
+ if(!userMarker){
+  const el=document.createElement('div');el.style.cssText='width:16px;height:16px;border:3px solid white;border-radius:50%;background:#168cff;box-shadow:0 0 0 7px #168cff44';
+  userMarker=new mapboxgl.Marker(el).setLngLat([p.lng,p.lat]).addTo(map);
+ }else userMarker.setLngLat([p.lng,p.lat]);
+ if(recording){
+  const prev=track[track.length-1];
+  if(!prev || haversine(prev,p)>0.003){track.push(p);drawTrack();updateStats();}
+ }
+}
+function locate(){
+ if(!navigator.geolocation){setStatus('This browser does not support GPS location.');return;}
+ setStatus('Requesting iPhone location permission…');
+ navigator.geolocation.getCurrentPosition(pos=>{
+  onPosition(pos);map.flyTo({center:[pos.coords.longitude,pos.coords.latitude],zoom:14});
+  if(watchId===null)watchId=navigator.geolocation.watchPosition(onPosition,e=>setStatus('GPS: '+e.message),{enableHighAccuracy:true,maximumAge:3000,timeout:20000});
+  setStatus('GPS location acquired. Recording is stored in this page while it remains open.');
+ },e=>setStatus('Location error: '+e.message+'. Check Safari location permission.'),{enableHighAccuracy:true,timeout:20000});
+}
+document.getElementById('locateBtn').onclick=locate;
+document.getElementById('recordBtn').onclick=()=>{
+ if(!recording){
+  if(!currentPosition){locate();setStatus('Allow GPS first, then tap Record again.');return;}
+  recording=true;track=[currentPosition];document.getElementById('recordBtn').textContent='■ Stop';document.getElementById('recordBtn').classList.add('danger');setStatus('Recording track. Keep this app open while driving.');
+ }else{
+  recording=false;document.getElementById('recordBtn').textContent='● Record';document.getElementById('recordBtn').classList.remove('danger');setStatus('Track stopped. Export GPX to save a copy.');
+ }
+ updateStats();drawTrack();
+};
+document.getElementById('waypointBtn').onclick=()=>{
+ if(!currentPosition){setStatus('Tap Locate first to get your position.');return;}
+ const name='Waypoint '+(markers.length+1), ll=[currentPosition.lng,currentPosition.lat];
+ const marker=new mapboxgl.Marker({color:'#e6a64b'}).setLngLat(ll).setPopup(new mapboxgl.Popup().setText(name)).addTo(map);
+ markers.push({name,lat:currentPosition.lat,lng:currentPosition.lng,marker});
+ marker.togglePopup();setStatus(name+' saved in this session.');
+};
+document.getElementById('layerBtn').onclick=()=>{
+ isSatellite=!isSatellite;
+ map.setStyle(isSatellite?'mapbox://styles/mapbox/satellite-streets-v12':'mapbox://styles/mapbox/outdoors-v12');
+ document.getElementById('layerBtn').textContent=isSatellite?'Satellite / Streets':'Terrain / Streets';
+};
+document.getElementById('exportBtn').onclick=()=>{
+ if(!track.length&&!markers.length){setStatus('Nothing to export yet. Record a track or add a waypoint.');return;}
+ const esc=s=>String(s).replace(/[<>&'"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;'}[c]));
+ let body='';
+ if(track.length)body+='<trk><name>DuneNav Track</name><trkseg>'+track.map(p=>`<trkpt lat="${p.lat}" lon="${p.lng}"><time>${p.time}</time></trkpt>`).join('')+'</trkseg></trk>';
+ body+=markers.map(p=>`<wpt lat="${p.lat}" lon="${p.lng}"><name>${esc(p.name)}</name></wpt>`).join('');
+ const xml=`<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="DuneNav GPS" xmlns="http://www.topografix.com/GPX/1/1">${body}</gpx>`;
+ const a=document.createElement('a'),url=URL.createObjectURL(new Blob([xml],{type:'application/gpx+xml'}));
+ a.href=url;a.download='dunenav-track.gpx';a.click();URL.revokeObjectURL(url);setStatus('GPX file exported.');
+};
+if('serviceWorker' in navigator && location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
+</script>
+</body>
+</html>
